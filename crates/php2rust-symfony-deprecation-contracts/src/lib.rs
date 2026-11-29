@@ -58,14 +58,10 @@ pub fn trigger_deprecation(package: &[u8], version: &[u8], message: &[u8]) {
 /// Runs `f` with `handler` receiving the deprecations triggered on this
 /// thread, then restores the previous handler (also when `f` panics).
 pub fn with_handler<R>(handler: impl FnMut(&Deprecation) + 'static, f: impl FnOnce() -> R) -> R {
-    struct Restore;
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            HANDLERS.with(|h| h.borrow_mut().pop());
-        }
-    }
     HANDLERS.with(|h| h.borrow_mut().push(Box::new(handler)));
-    let _restore = Restore;
+    let _restore = std::mem::DropGuard::new((), |()| {
+        HANDLERS.with(|h| h.borrow_mut().pop());
+    });
     f()
 }
 
@@ -106,6 +102,19 @@ mod tests {
                 b"Since  2.0: version only".to_vec(),
             ]
         );
+    }
+
+    #[test]
+    fn handler_is_restored_when_callback_panics() {
+        let ((), outer) = collect(|| {
+            let result = std::panic::catch_unwind(|| {
+                with_handler(|_| {}, || panic!("callback failed"));
+            });
+            assert!(result.is_err());
+            trigger_deprecation(b"a", b"1", b"outer");
+        });
+        assert_eq!(outer.len(), 1);
+        assert_eq!(outer[0].message, b"Since a 1: outer".to_vec());
     }
 
     #[test]
